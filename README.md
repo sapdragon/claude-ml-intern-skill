@@ -11,16 +11,20 @@ Behavioral port of [`huggingface/ml-intern`](https://github.com/huggingface/ml-i
 Given a single instruction like *"implement DeepSeek-V3 at ~100M params and train on TinyStories"*, the skill will, with no further input:
 
 1. **Restate** the task and list unknowns → `TASK.md`
-2. **Research** the architecture, dataset, and reference implementations using WebFetch + HF Hub API + GitHub code search → `RESEARCH.md` (URLs + section refs)
-3. **Plan** files, hyperparameters, dataset slug, success criteria → `PLAN.md`
-4. **Implement** `model.py` + `train.py`, run `py_compile` after each file
-5. **Smoke-test**: instantiate, print param count, run a forward pass on random tensors before any training
-6. **Train** with NaN guard, LR schedule, checkpointing, eval, generation sampling at milestones
-7. **Self-verify** → `VERIFY.md` with six independent verdicts (generation sanity, loss-vs-baseline, eval-tracks-train, data consumption, stderr scan, param-count drift). **A low loss number alone never declares success** — the skill exists in part because of a real failure where a model reported `train_loss=0.03 / eval=0.02` but generated word salad (causal mask leak via the CSA Compressor).
-8. **Publish to the Hub** → fresh model repo at `<user>/ml-intern-<slug>-<stamp>` with `model.safetensors`, `config.json`, `model.py`, and the full reproducibility bundle. URL written to `PUBLISHED.md`.
-9. **Notify** Telegram + Slack at every milestone: `plan_ready`, `code_ready`, `train_started`, `train_done`, `published`, `error`, `blocker`.
+2. **Clarify** *only if something is genuinely ambiguous* — and only after trying to **research the unknown first** (a term/repo/paper you don't recognize gets WebSearched and read before any question reaches you). Interactive runs ask via a bundled question; headless `-p` runs write best-guess defaults + fire `approval_required` and never hang.
+3. **Budget** the run up front → `BUDGET.md` (max solution paths, max retries per path, compute cap in GPU-hours/wall-clock, scale + token ceilings). The budget bounds the parallel fan-out and the retry loop.
+4. **Research** the architecture, dataset, and reference implementations using WebFetch + HF Hub API + GitHub code search → `RESEARCH.md` (URLs + section refs)
+5. **Plan** files, hyperparameters, dataset slug, success criteria — **plus the candidate solution paths** the task admits (e.g. MLA vs MQA attention, HF building-block vs custom module) → `PLAN.md`
+6. **Implement each solution path in parallel via subagents** — one background subagent per path, each owning the full implement → smoke-test → train → self-verify mini-pipeline in its own `path-<id>/` dir and returning a concise report. Runs concurrently by default (serializes on CUDA OOM). Single obvious path → single subagent. On agents without subagents (e.g. Codex CLI) the paths run inline and sequentially.
+7. **Smoke-test** (per path): instantiate, print param count, run a forward pass on random tensors before any training
+8. **Train** (per path) with NaN guard, LR schedule, checkpointing, eval, generation sampling at milestones
+9. **Self-verify** (per path) → `VERIFY.md` with six independent verdicts (generation sanity, loss-vs-baseline, eval-tracks-train, data consumption, stderr scan, param-count drift). **A low loss number alone never declares success** — the skill exists in part because of a real failure where a model reported `train_loss=0.03 / eval=0.02` but generated word salad (causal mask leak via the CSA Compressor).
+10. **Diagnose & redo failures** — a failed path gets a `path-<id>/POSTMORTEM.md` (symptom → root cause → fix) and a budgeted retry subagent with the fix applied; exhausted paths are dropped. The whole `EXPERIMENTS.md` ledger of paths/retries feeds the final comparison. `error` fires only if *every* path fails.
+11. **Aggregate** → `RESULTS.md` picks the best passing path with a comparison table of all paths.
+12. **Publish to the Hub** → fresh model repo at `<user>/ml-intern-<slug>-<stamp>` (from the winning path) with `model.safetensors`, `config.json`, `model.py`, and the full reproducibility bundle. URL written to `PUBLISHED.md`.
+13. **Notify** Telegram + Slack at every milestone: `plan_ready`, `code_ready`, `train_started`, `train_done`, `published`, `error`, `blocker`, `approval_required`.
 
-All run artifacts live under `~/ml-intern-runs/<slug>/`.
+All run artifacts live under `~/ml-intern-runs/<slug>/` — shared files (`TASK.md`, `BUDGET.md`, `PLAN.md`, `RESEARCH.md`, `EXPERIMENTS.md`, `RESULTS.md`) at the root, per-path artifacts (`train.log`, `VERIFY.md`, `ckpts/`, `POSTMORTEM.md`) under `path-<id>/`.
 
 ---
 
