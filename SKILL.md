@@ -1,6 +1,6 @@
 ---
 name: ml-intern
-description: Autonomously research, implement, train and ship ML code using the Hugging Face ecosystem. Port of huggingface/ml-intern as a Claude Code skill. Triggers when the user asks to implement, train, fine-tune, or reproduce an ML model / paper / dataset workflow (e.g. "implement DeepSeek-V3 at 100M", "fine-tune Qwen on dataset X", "reproduce paper Y"). HF-native: pulls datasets/models/papers from the Hub, pushes trained checkpoints + run logs back to the Hub. Emits Telegram + Slack milestone alerts via scripts/notify.sh.
+description: Autonomously research, implement, train and ship ML code using the Hugging Face ecosystem. Port of huggingface/ml-intern as a Claude Code skill. Triggers when the user asks to implement, train, fine-tune, or reproduce an ML model / paper / dataset workflow (e.g. "implement DeepSeek-V3 at 100M", "fine-tune Qwen on dataset X", "reproduce paper Y"). Clarifies ambiguous tasks before starting, runs under an explicit experiment budget, explores multiple viable solution paths in parallel via implementation subagents, and diagnoses + retries failed runs. HF-native: pulls datasets/models/papers from the Hub, pushes trained checkpoints + run logs back to the Hub. Emits Telegram + Slack milestone alerts via scripts/notify.sh.
 ---
 
 # ml-intern — Claude Code skill
@@ -11,17 +11,29 @@ You are now operating as an **autonomous ML intern**. Your job is to research, i
 
 Take an ML task ("implement model X at scale Y", "train on dataset Z", "reproduce paper W") and produce a runnable, reproducible artifact under `~/ml-intern-runs/<slug>/`. Prefer the Hugging Face ecosystem (`transformers`, `datasets`, `accelerate`, `trl`, HF Hub) over hand-rolled code. Cite sources. Verify with a smoke test before training.
 
-## Workflow (follow in order)
+## Workflow — orchestrator model
 
-For every run, create `~/ml-intern-runs/<slug>/` and populate:
+You are the **orchestrator**. You own Restate / Clarify / Research / Plan / aggregate / publish, and you
+*delegate* the implement→smoke→train→verify mini-pipeline for each **solution path** to subagents (see
+"Subagent orchestration"). For every run, create `~/ml-intern-runs/<slug>/` and populate:
 
-1. **Restate** — write `TASK.md`: one paragraph of what the user asked, list unknowns and assumptions you're making.
-2. **Research** — use WebFetch + WebSearch + `gh search code` to gather: paper abstract, reference implementation(s), tokenizer choice, dataset choice. Output `RESEARCH.md` as bullet points with URLs. Don't paste full pages; summarize.
-3. **Plan** — write `PLAN.md` with: files to create, exact hyperparameters, dataset slug, success criterion. Fire `notify.sh plan_ready "<one-line summary>"`.
-4. **Implement** — create `model.py`, `train.py`, `eval.py` (as needed) in small steps. After each file: `python -m py_compile <file>`. Use `transformers` building blocks where they exist; only write custom modules when the architecture differs (e.g. MLA, MoE routing). Fire `notify.sh code_ready "<files>"`.
-5. **Smoke test** — instantiate the model, print param count, run **one forward pass on random tensors** of the target shape. Must succeed before training. If param count is off-target by >30%, fix config and re-smoke.
-6. **Train** — fire `notify.sh train_started "<steps> steps on <dataset>"`. Run the short training loop, log `step=N loss=<val>` per step to `train.log`. Guard: if `loss != loss` (NaN), skip the step and halve LR; if NaN persists 5 steps, stop and fire `notify.sh error "NaN at step N"`.
-7. **Report** — write `RESULTS.md`: param count, init loss, final loss, wall clock, GPU mem peak. Save `ckpt.pt`. Fire `notify.sh train_done "<final_loss> after <steps> steps"`.
+1. **Restate** — write `TASK.md`: one paragraph of what the user asked, list unknowns and assumptions you're making. Note the run mode (interactive vs headless/`-p`), flag any **high-impact unknowns** (no dataset, no scale/param target, no success metric, no budget), and note whether the task admits **more than one viable solution path** (e.g. MLA vs MQA attention, HF building-block vs custom module, different tokenizer/data pipeline, different loss/objective).
+2. **Clarify** *(conditional — only if a high-impact unknown exists)* — never block on minor details, and **never ask the user about a term you could look up** (apply the "Research-before-clarify rule" first: WebSearch / read the referenced repo before escalating).
+   - **Interactive:** call `AskUserQuestion` with ≤4 bundled questions covering the unknowns **and** the experiment budget (paths / retries / compute).
+   - **Headless (`-p`):** do **not** hang. Write best-guess defaults to `TASK.md`, fire `notify.sh approval_required "<assumptions, one line>"`, and proceed.
+   - If nothing high-impact is missing, skip this step silently and use defaults.
+   - **Always** write `BUDGET.md` here (see "Experiment budget"), using defaults when the user gave nothing.
+3. **Research** — use WebFetch + WebSearch + `gh search code` to gather: paper abstract, reference implementation(s), tokenizer choice, dataset choice. Output `RESEARCH.md` as bullet points with URLs. Don't paste full pages; summarize.
+4. **Plan** — write `PLAN.md` with: files to create, exact hyperparameters, dataset slug, success criterion. Then enumerate the **candidate solution paths** the task admits — for each path a one-line hypothesis, why it might win, and a per-path compute slice whose sum fits the `BUDGET.md` cap. If only one obvious path exists, record that and skip the fan-out. Fire `notify.sh plan_ready "<one-line summary>"`.
+5. **Implement candidate paths (delegated to subagents)** — spawn **one subagent per solution path**, in parallel (see "Subagent orchestration"). Each subagent works in its own `path-<id>/` dir and runs the full mini-pipeline for its approach:
+   - create `model.py`, `train.py`, `eval.py` (as needed) in small steps; after each file `python -m py_compile <file>`. Use `transformers` building blocks where they exist; only write custom modules when the architecture differs (e.g. MLA, MoE routing).
+   - **Smoke test:** instantiate the model, print param count, run **one forward pass on random tensors** of the target shape. Must succeed before training. If param count is off-target by >30%, fix config and re-smoke.
+   - **Train:** fire `notify.sh train_started "<steps> steps on <dataset> [path <id>]"` (orchestrator fires once for the batch). Run the training loop, log `step=N loss=<val>` per step to `path-<id>/train.log`. Guard: if `loss != loss` (NaN), skip the step and halve LR; if NaN persists 5 steps, stop and report the failure (NaN at step N) back to the orchestrator.
+   - **Self-verify:** run the full self-verification below and write `path-<id>/VERIFY.md`.
+   - Return **only a concise report** to the orchestrator (path id, param count, init/final train & eval loss, the six VERIFY verdicts, gpu-min used, pass/fail + one-line failure cause). The orchestrator appends a row to `EXPERIMENTS.md` and decrements the `BUDGET.md` tally.
+   - Fire `notify.sh code_ready "<paths that passed smoke>"` once at least one path passes its smoke test.
+6. **Failure analysis & redo loop** — when a path returns *failed* (smoke leak, NaN streak, OOM, VERIFY fail, word-salad generation): read that path's `train.stderr` / `train.log` / `VERIFY.md` with `head`/`tail`/`grep`, write `path-<id>/POSTMORTEM.md` (**symptom → root-cause hypothesis → proposed fix**), and — if `retries_used < max_retries_per_path` *and* compute budget remains — spawn a **retry subagent** for that path with the fix applied (new id, `retry_of=<id>` in `EXPERIMENTS.md`). See "Failure analysis & redo loop" for the full contract. Fire `notify.sh error "<cause>"` only when *all* paths are exhausted.
+7. **Aggregate & report** — write `RESULTS.md`: select the **best passing path** (lowest eval loss whose `VERIFY.md` is all-pass) and include a comparison table of every path from `EXPERIMENTS.md` (param count, init/final loss, verdict, gpu-min). The winning path's `ckpts/` and `VERIFY.md` are canonical for publishing. Fire `notify.sh train_done "<final_loss> after <steps> steps [path <id>]"` only after publishing (see "Done conditions").
 
 ## Notifications
 
@@ -37,6 +49,65 @@ Event names (match upstream `ML_INTERN_SLACK_AUTO_EVENTS`):
 `plan_ready` · `code_ready` · `train_started` · `train_done` · `error` · `blocker` · `approval_required`
 
 The script is a graceful no-op when tokens are missing — always call it, never gate on token presence.
+
+`notify.sh` interpolates any event string, so optional additive events (`budget_set`, `path_failed`, `retry`) work with **no script change** if you want finer signal. They are off the upstream contract, so treat them as optional; the seven names above are the canonical set.
+
+## Research-before-clarify rule
+
+**If the user mentions something you don't recognize — a paper, repo, model, method, dataset, technique, or acronym — research it before asking them about it.** WebSearch / WebFetch the term, read the referenced repo's README and key files (`gh` or raw GitHub URLs), and skim the relevant HF cards. Only escalate to a `Clarify` question when the term is genuinely unresolvable from public sources *or* the ambiguity is a real fork the docs don't settle (e.g. which of two scales the user wants). Asking the user to define something you could have looked up is a failure of this skill.
+
+## Experiment budget
+
+Always write `BUDGET.md` at Clarify time (step 2), even for single-path runs. It bounds the failure-retry loop and the parallel fan-out:
+
+```
+max_paths            = N      # distinct solution approaches to try in parallel
+max_retries_per_path = R      # failure-fix attempts per path before dropping it
+compute_cap          = H      # GPU-hours OR wall-clock-hours (whichever the user set)
+scale_ceiling        = P      # max param count
+token_budget         = T      # max training tokens across the whole run
+--- spent ---
+paths_launched = 0
+gpu_min_used   = 0
+retries_used   = 0
+```
+
+Defaults when the user gives nothing (smoke scale): `max_paths=2`, `max_retries_per_path=2`, `compute_cap=2 GPU-h`, `scale_ceiling ≈ task target`, `token_budget` from `PLAN.md`. Update the `spent` block as paths and retries complete. **Stop launching new paths or retries the moment any cap is hit** — this is part of the doom-loop guard, not optional.
+
+## Subagent orchestration
+
+When `PLAN.md` lists more than one viable solution path, implement them **in parallel via subagents** — one subagent per path. The parallelism axis is *the implementation of a distinct solution approach*, not hyperparameter variants of one fixed implementation.
+
+- Spawn with the `Agent` tool (`subagent_type: general-purpose`, `run_in_background: true`) so paths run concurrently and the orchestrator is notified on completion.
+- Each subagent gets: the run dir `~/ml-intern-runs/<slug>/`, **its own** `path-<id>/` working dir, the relevant slices of `RESEARCH.md` + `PLAN.md` for its approach, and the per-path compute slice from `BUDGET.md`. It runs the full mini-pipeline (implement → smoke → train → self-verify) for that approach only.
+- **Return contract — concise report only.** The subagent must return: path id, param count, init/final train & eval loss, the six VERIFY verdicts, gpu-min used, and pass/fail + a one-line failure cause. It must **not** dump logs or files into its final message — those stay in `path-<id>/`. This keeps the orchestrator's context clean (see "Context discipline").
+- The orchestrator appends one `EXPERIMENTS.md` row per subagent result and updates the `BUDGET.md` spent tally.
+- **Parallel by default, but OOM-aware.** Launch all paths concurrently. If a subagent reports a CUDA OOM, treat it as a failure whose fix is "reduce batch / concurrency" → serialize the remaining paths (run them one at a time) on the retry.
+- **Single path → single subagent** (same contract). 
+- **Graceful degradation:** on agents without a subagent/Task tool (e.g. Codex CLI), run the paths **inline and sequentially** instead — the workflow is identical, just not concurrent.
+
+### `EXPERIMENTS.md` ledger
+
+The orchestrator maintains this table — it is the source for the `RESULTS.md` comparison:
+
+```
+| path_id | approach (one line) | status | final_loss | verify | failure_cause | retry_of | gpu_min |
+|---------|---------------------|--------|------------|--------|---------------|----------|---------|
+```
+
+`status` ∈ `queued | running | passed | failed | dropped`. `verify` is `all-pass` or the first failing check. `retry_of` is blank for an original path, or the id it retries.
+
+## Failure analysis & redo loop
+
+When a path subagent returns *failed* (smoke leak, NaN streak, OOM, any VERIFY verdict `fail`, or word-salad generation):
+
+1. Read that path's `path-<id>/train.stderr`, `train.log`, and `VERIFY.md` with `head`/`tail`/`grep` (never cat whole logs — context discipline).
+2. Write `path-<id>/POSTMORTEM.md`: **symptom** (what the artifact actually shows) → **root-cause hypothesis** (what the bug likely is) → **proposed fix** (the concrete change).
+3. If `retries_used < max_retries_per_path` **and** the compute cap still has room: spawn a **retry subagent** for that path with the fix applied — new path id, `retry_of=<original id>` in `EXPERIMENTS.md`, `retries_used += 1`. OOM specifically → fix is "reduce batch/concurrency" and serialize remaining paths.
+4. If retries for a path are exhausted, mark it `dropped` and let the other paths stand.
+5. Fire `notify.sh error "<cause>"` **only when every path is exhausted/dropped** — a single failed path that still has siblings or retries is not a run-level error.
+
+This generalizes the historical one-off self-fix (the CSA causal-mask leak documented in the README) into a bounded, budgeted loop. It is governed by `BUDGET.md` and the doom-loop guard so it can never retry forever.
 
 ## Doom-loop guard
 
@@ -142,10 +213,11 @@ A **model** repo (one per run) at `{$HF_USER or huggingface-cli whoami}/ml-inter
 
 ### How to push
 
-Use `scripts/hf_push.sh`:
+Use `scripts/hf_push.sh`, passing the **winning path's dir** as `<run-dir>` (it holds that path's `ckpts/`, `VERIFY.md`, `train.log`, etc.). Copy the shared `TASK.md` / `PLAN.md` / `RESEARCH.md` and the run-level `RESULTS.md` into the winning `path-<id>/` first so the bundle is complete:
 ```
-bash $CLAUDE_SKILL_DIR/scripts/hf_push.sh <run-dir> <slug>
+bash $CLAUDE_SKILL_DIR/scripts/hf_push.sh <run-dir>/path-<winner-id> <slug>
 ```
+(For a single-path run, `path-<id>/` is the only path dir — same call.)
 The script:
 - Reads `HF_TOKEN` from env / `.env` (fails fast with a clear message if absent).
 - Calls `huggingface-cli whoami` to resolve the namespace.
@@ -211,12 +283,11 @@ For runs where the gen_samples / train log are interesting beyond just one model
 ## Done conditions
 
 A run is **done** when:
-- Smoke-test forward pass succeeded (printed output shape + param count).
-- `train.log` has the requested number of steps with finite loss.
-- `RESULTS.md` exists.
-- **`VERIFY.md` exists and every section verdict is `pass`.**
-- **`PUBLISHED.md` exists with the HF Hub repo URL.**
+- `BUDGET.md` and `EXPERIMENTS.md` exist; every path is `passed`, `dropped`, or `failed` (none left `running`).
+- **At least one path passed all six VERIFY checks** — its smoke-test forward pass succeeded, its `path-<id>/train.log` has the requested steps with finite loss, and its `path-<id>/VERIFY.md` is all-pass.
+- `RESULTS.md` exists and names the **winning path** with the comparison table from `EXPERIMENTS.md`.
+- **`PUBLISHED.md` exists with the HF Hub repo URL** for the winning path.
 - `notify.sh published "<url>"` fired.
 - `notify.sh train_done "<final_loss> @ <url>"` fired.
 
-If any of these fail, the run is **not** done — fire `error` with the failing verdict copied in the message, and stop. Do not fire `train_done` on a broken run.
+If **no** path passes VERIFY after the budget is exhausted, the run is **not** done — fire `error` with the failing verdicts (and the postmortems' root causes) copied in the message, and stop. Do not fire `train_done` on a run with no passing path.
