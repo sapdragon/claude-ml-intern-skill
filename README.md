@@ -38,13 +38,11 @@ curl -fsSL https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/
 
 This clones the skill into `~/.claude/skills/ml-intern/` and writes a starter `.env`. Open any `claude` session afterwards and type `/ml-intern …` (or just describe an ML task — the skill triggers on phrases like "implement", "train", "fine-tune", "reproduce paper").
 
-On **Windows** (PowerShell), use the `.ps1` installer instead:
+On **Windows** (PowerShell), use the `.ps1` installer:
 
 ```powershell
-irm https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/main/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/main/install.ps1))) codex
 ```
-
-Set a different target with `$env:TARGET="codex"` before piping to `iex`.
 
 Manual equivalent:
 

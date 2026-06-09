@@ -2,16 +2,28 @@
 .SYNOPSIS
   One-command installer for the ml-intern Claude Code skill (Windows / PowerShell port of install.sh).
 .DESCRIPTION
-  Usage:
-    irm https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/main/install.ps1 | iex
-    $env:TARGET="codex"; irm https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/main/install.ps1 | iex
-
   TARGET selects the install destination: claude | codex | <custom-path>
+
+  Local file:
+    .\install.ps1                 # default: claude
+    .\install.ps1 codex           # positional arg, like `TARGET=codex bash`
+    .\install.ps1 C:\path\skill   # custom destination
+
+  One-liner from the web (iex can't forward args, so wrap in a scriptblock):
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/main/install.ps1))) codex
+
+  Or keep the bash-style env var (works with a bare `irm ... | iex`):
+    $env:TARGET="codex"; irm https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/main/install.ps1 | iex
 #>
+param(
+  [string]$Target
+)
 $ErrorActionPreference = "Stop"
 
 $Repo = "https://github.com/AlexWortega/claude-ml-intern-skill"
-$Target = if ($env:TARGET) { $env:TARGET } else { "claude" }
+# precedence: positional arg > $env:TARGET > default
+if (-not $Target) { $Target = $env:TARGET }
+if (-not $Target) { $Target = "claude" }
 
 switch -Regex ($Target) {
   '^claude$' { $Dest = Join-Path $HOME ".claude\skills\ml-intern" }
