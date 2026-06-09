@@ -45,6 +45,9 @@ bash "$CLAUDE_PROJECT_DIR/.claude/skills/ml-intern/scripts/notify.sh" <event> "<
 
 If `$CLAUDE_PROJECT_DIR` is unset, fall back to `~/.claude/skills/ml-intern/scripts/notify.sh`.
 
+**On Windows** (PowerShell, no bash), call the `.ps1` port instead — same args, same events:
+`pwsh "$env:CLAUDE_PROJECT_DIR/.claude/skills/ml-intern/scripts/notify.ps1" <event> "<message>"`. The `hf_search` and `hf_push` scripts ship the same `.ps1` siblings.
+
 Event names (match upstream `ML_INTERN_SLACK_AUTO_EVENTS`):
 `plan_ready` · `code_ready` · `train_started` · `train_done` · `error` · `blocker` · `approval_required`
 
