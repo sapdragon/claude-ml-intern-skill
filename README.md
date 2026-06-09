@@ -38,6 +38,14 @@ curl -fsSL https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/
 
 This clones the skill into `~/.claude/skills/ml-intern/` and writes a starter `.env`. Open any `claude` session afterwards and type `/ml-intern …` (or just describe an ML task — the skill triggers on phrases like "implement", "train", "fine-tune", "reproduce paper").
 
+On **Windows** (PowerShell), use the `.ps1` installer instead:
+
+```powershell
+irm https://raw.githubusercontent.com/AlexWortega/claude-ml-intern-skill/main/install.ps1 | iex
+```
+
+Set a different target with `$env:TARGET="codex"` before piping to `iex`.
+
 Manual equivalent:
 
 ```bash
@@ -103,11 +111,12 @@ Sample generation from the published checkpoint:
 ```
 ml-intern/
   SKILL.md                              # frontmatter + behavior prompt
-  install.sh                            # one-command installer
+  install.sh                            # one-command installer (bash / macOS / Linux)
+  install.ps1                           # one-command installer (PowerShell / Windows)
   scripts/
-    notify.sh                           # TG + Slack POST, env-driven, no-op safe
-    hf_search.sh                        # HF Hub search wrapper
-    hf_push.sh                          # safetensors conversion + model card + push
+    notify.sh / notify.ps1              # TG + Slack POST, env-driven, no-op safe
+    hf_search.sh / hf_search.ps1        # HF Hub search wrapper
+    hf_push.sh / hf_push.ps1            # safetensors conversion + model card + push
   assets/
     deepseek_v3_100m_blueprint.md       # sizing reference for the V3 case
   .env.example
